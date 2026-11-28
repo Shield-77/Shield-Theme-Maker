@@ -2,8 +2,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#define MAX_BCSTM_SIZE 0x337000u
-
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1] << 8); }
 static uint32_t rd32(const uint8_t *p) {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
@@ -15,6 +13,14 @@ static bool range(uint32_t at, uint32_t n, uint32_t size) {
     return at <= size && n <= size - at;
 }
 
+static bool reference_at(uint32_t base, uint32_t relative, uint32_t bytes,
+                         uint32_t limit, uint32_t *result) {
+    if (!range(base, relative, limit) || !range(base + relative, bytes, limit))
+        return false;
+    *result = base + relative;
+    return true;
+}
+
 bool bcstm_validate(const char *path, BcstmInfo *result) {
     FILE *f = fopen(path, "rb");
     if (!f) return false;
@@ -24,7 +30,7 @@ bool bcstm_validate(const char *path, BcstmInfo *result) {
     uint32_t seek_at = 0, seek_size = 0;
     if (fseek(f, 0, SEEK_END) || ftell(f) < 0) goto done;
     long end = ftell(f);
-    if (end < 0xe0 || (unsigned long)end > MAX_BCSTM_SIZE || !read_at(f, 0, h, sizeof(h))) goto done;
+    if (end < 0xe0 || (unsigned long)end > SHIELD_BCSTM_LIMIT || !read_at(f, 0, h, sizeof(h))) goto done;
     uint32_t size = (uint32_t)end;
     if (memcmp(h, "CSTM", 4) || rd16(h+4) != 0xfeff || rd16(h+6) != 0x40 ||
         rd32(h+0xc) != size || rd16(h+0x10) != 3) goto done;
@@ -46,12 +52,11 @@ bool bcstm_validate(const char *path, BcstmInfo *result) {
     if (!read_at(f, info_at, b, sizeof(b)) || memcmp(b, "INFO", 4) || rd32(b+4) != info_size ||
         rd16(b+8) != 0x4100 || rd16(b+0x10) != 0x0101 ||
         rd16(b+0x18) != 0x0101) goto done;
-    uint32_t stream_at = info_at + 8 + rd32(b+0xc);
-    uint32_t tracks_at = info_at + 8 + rd32(b+0x14);
-    uint32_t channels_at = info_at + 8 + rd32(b+0x1c);
-    if (!range(stream_at, sizeof(stream), info_at + info_size) ||
-        !range(tracks_at, 12, info_at + info_size) ||
-        !range(channels_at, 4, info_at + info_size) ||
+    uint32_t stream_at, tracks_at, channels_at;
+    uint32_t info_end = info_at + info_size;
+    if (!reference_at(info_at+8, rd32(b+0xc), sizeof(stream), info_end, &stream_at) ||
+        !reference_at(info_at+8, rd32(b+0x14), 12, info_end, &tracks_at) ||
+        !reference_at(info_at+8, rd32(b+0x1c), 4, info_end, &channels_at) ||
         !read_at(f, stream_at, stream, sizeof(stream))) goto done;
     uint8_t codec = stream[0], looping = stream[1], channels = stream[2];
     uint32_t rate = rd32(stream+4), start = rd32(stream+8), frames = rd32(stream+0xc);
@@ -60,11 +65,12 @@ bool bcstm_validate(const char *path, BcstmInfo *result) {
     uint32_t last_frames = rd32(stream+0x20), last_padded = rd32(stream+0x24);
     if ((codec != 1 && codec != 2) || channels < 1 || channels > 2 || looping > 1 ||
         rate < 8000 || rate > 48000 || !frames || start >= frames ||
-        !block_count || !block_frames || !last_frames || last_frames > block_frames ||
+        !block_count || block_count > size || !block_frames || !last_frames || last_frames > block_frames ||
         frames != (uint64_t)(block_count-1)*block_frames + last_frames ||
-        !block_size || !last_size || last_padded < last_size || (last_padded & 31) ||
-        (codec == 1 && (block_size != block_frames*2u || last_size != last_frames*2u)) ||
-        (codec == 2 && (block_size*14u != block_frames*8u))) goto done;
+        !block_size || block_size > size || !last_size || last_padded < last_size ||
+        last_padded > size || (last_padded & 31) ||
+        (codec == 1 && (block_size != (uint64_t)block_frames*2u || last_size != (uint64_t)last_frames*2u)) ||
+        (codec == 2 && ((uint64_t)block_size*14u != (uint64_t)block_frames*8u))) goto done;
     uint64_t sample_bytes = (uint64_t)channels * ((uint64_t)(block_count-1)*block_size + last_padded);
     if (rd16(stream+0x30) != 0x1f00 || rd32(stream+0x34) != 0x18 ||
         sample_bytes != data_size - 0x20 ||
@@ -80,20 +86,20 @@ bool bcstm_validate(const char *path, BcstmInfo *result) {
         !range(tracks_at, 12, info_at + info_size) ||
         !read_at(f, tracks_at + 4, track_ref, 8) ||
         rd16(track_ref) != 0x4101) goto done;
-    uint32_t track_at = tracks_at + rd32(track_ref+4);
-    if (!range(track_at, sizeof(track), info_at + info_size) ||
+    uint32_t track_at;
+    if (!reference_at(tracks_at, rd32(track_ref+4), sizeof(track), info_end, &track_at) ||
         !read_at(f, track_at, track, sizeof(track)) ||
         rd16(track+4) != 0x0100) goto done;
-    uint32_t indices_at = track_at + rd32(track+8);
-    if (!range(indices_at, 4u + channels, info_at + info_size) ||
+    uint32_t indices_at;
+    if (!reference_at(track_at, rd32(track+8), 4u + channels, info_end, &indices_at) ||
         !read_at(f, indices_at, count_h, 4) || rd32(count_h) != channels) goto done;
     uint8_t channel_ids[2];
     if (!read_at(f, indices_at + 4, channel_ids, channels)) goto done;
     for (unsigned i = 0; i < channels; ++i) if (channel_ids[i] != i) goto done;
     for (unsigned i = 0; i < channels; ++i) {
-        uint32_t entry_at = channels_at + rd32(channel_refs + i*8 + 4);
+        uint32_t entry_at;
         if (rd16(channel_refs + i*8) != 0x4102 ||
-            !range(entry_at, 8, info_at + info_size)) goto done;
+            !reference_at(channels_at, rd32(channel_refs + i*8 + 4), 8, info_end, &entry_at)) goto done;
     }
     if (!read_at(f, seek_at, data_h, sizeof(data_h)) || memcmp(data_h, "SEEK", 4) ||
         rd32(data_h+4) != seek_size) goto done;

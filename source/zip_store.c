@@ -1,9 +1,13 @@
 #include "zip_store.h"
+#include <limits.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define ZIP_MAX 6
+#define ZIP_CHUNK (64u*1024)
 typedef struct { uint32_t crc, size, at; const char *name; } Item;
 static uint32_t table[256];
 static void init_crc(void) {
@@ -26,21 +30,56 @@ static bool w32(FILE *f, uint32_t v) { return w16(f, (uint16_t)v) && w16(f, (uin
 static uint16_t r16(const uint8_t *p) { return (uint16_t)p[0] | ((uint16_t)p[1]<<8); }
 static uint32_t r32(const uint8_t *p) { return r16(p) | ((uint32_t)r16(p+2)<<16); }
 
-bool zip_store_files(const char *dest, const char *dir,
-                     const char *const *names, size_t count) {
+static const char *entry_path(char path[512], const char *dir, const char *name,
+                              const char *source) {
+    if (source) return source;
+    return snprintf(path, 512, "%s/%s", dir, name) < 512 ? path : NULL;
+}
+
+static long entry_size(const char *path) {
+    struct stat st;
+    if (stat(path, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size <= LONG_MAX)
+        return (long)st.st_size;
+    FILE *file = fopen(path, "rb");
+    if (!file) return -1;
+    long size = fseek(file, 0, SEEK_END) == 0 ? ftell(file) : -1;
+    fclose(file);
+    return size;
+}
+
+bool zip_store_progress(const char *dest, const char *dir, const char *const *names,
+                        const char *const *sources, size_t count,
+                        ZipProgress progress, void *context) {
     if (!dest || !dir || !names || !count || count > ZIP_MAX) return false;
     init_crc();
+    uint64_t total = 0, done = 0;
+    uint32_t sizes[ZIP_MAX];
+    for (size_t i = 0; i < count; ++i) {
+        char path[512];
+        const char *name = names[i];
+        if (!name || !*name || strlen(name) > 100 || strchr(name, '/') || strchr(name, '\\'))
+            return false;
+        const char *from = entry_path(path, dir, name, sources ? sources[i] : NULL);
+        long size = from ? entry_size(from) : -1;
+        if (size < 0 || (uint64_t)size > UINT32_MAX) return false;
+        sizes[i] = (uint32_t)size;
+        total += sizes[i];
+    }
+    if (progress && !progress(0, total, NULL, context)) return false;
     FILE *out = fopen(dest, "wb");
     if (!out) return false;
     Item items[ZIP_MAX] = {{0}};
     bool ok = true;
-    uint8_t buffer[8192];
+    uint8_t fallback[8192];
+    uint8_t *large = malloc(ZIP_CHUNK);
+    uint8_t *buffer = large ? large : fallback;
+    size_t chunk_size = large ? ZIP_CHUNK : sizeof(fallback);
     for (size_t i = 0; i < count && ok; ++i) {
         char path[512];
         size_t name_len = strlen(names[i]);
-        if (!name_len || name_len > 100 || strchr(names[i], '/') || strchr(names[i], '\\') ||
-            snprintf(path, sizeof(path), "%s/%s", dir, names[i]) >= (int)sizeof(path)) { ok = false; break; }
-        FILE *in = fopen(path, "rb");
+        if (progress && !progress(done, total, names[i], context)) { ok = false; break; }
+        const char *from = entry_path(path, dir, names[i], sources ? sources[i] : NULL);
+        FILE *in = from ? fopen(from, "rb") : NULL;
         if (!in) { ok = false; break; }
         long at = ftell(out);
         items[i] = (Item){.at = (uint32_t)at, .name = names[i]};
@@ -51,11 +90,14 @@ bool zip_store_files(const char *dest, const char *dir,
              fwrite(names[i], 1, name_len, out) == name_len;
         uint32_t crc = 0xffffffffu, length = 0;
         size_t n;
-        while (ok && (n = fread(buffer, 1, sizeof(buffer), in)) != 0) {
+        while (ok && (n = fread(buffer, 1, chunk_size, in)) != 0) {
             if (length > UINT32_MAX - n || fwrite(buffer, 1, n, out) != n) { ok = false; break; }
             length += (uint32_t)n;
             crc = crc_next(crc, buffer, n);
+            done += n;
+            if (progress && !progress(done, total, names[i], context)) ok = false;
         }
+        if (length != sizes[i]) ok = false;
         if (ferror(in)) ok = false;
         if (fclose(in) != 0) ok = false;
         long after = ftell(out);
@@ -80,17 +122,28 @@ bool zip_store_files(const char *dest, const char *dir,
                  w32(out, (uint32_t)(end-central)) && w32(out, (uint32_t)central) && w16(out, 0);
     if (fflush(out) != 0) ok = false;
     if (fclose(out) != 0) ok = false;
+    free(large);
     if (!ok) remove(dest);
     return ok;
 }
 
-bool zip_verify(const char *path, const char *const *names, size_t count) {
+bool zip_store_files(const char *dest, const char *dir, const char *const *names, size_t count) {
+    return zip_store_progress(dest, dir, names, NULL, count, NULL, NULL);
+}
+
+bool zip_verify_progress(const char *path, const char *const *names, size_t count,
+                         ZipProgress progress, void *context) {
     if (!path || !names || !count || count > ZIP_MAX) return false;
     init_crc();
     FILE *f = fopen(path, "rb");
     if (!f) return false;
-    bool ok = true;
-    uint8_t h[30], buffer[8192];
+    long size = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    bool ok = size >= 22 && fseek(f, 0, SEEK_SET) == 0 &&
+              (!progress || progress(0, (uint64_t)size, NULL, context));
+    uint8_t h[30], fallback[8192];
+    uint8_t *large = malloc(ZIP_CHUNK);
+    uint8_t *buffer = large ? large : fallback;
+    size_t chunk_size = large ? ZIP_CHUNK : sizeof(fallback);
     Item items[ZIP_MAX] = {{0}};
     for (size_t i = 0; i < count && ok; ++i) {
         long at = ftell(f);
@@ -101,10 +154,13 @@ bool zip_verify(const char *path, const char *const *names, size_t count) {
         uint32_t length = r32(h+18), remaining = length, crc = 0xffffffffu;
         if (r16(h+26) > 100 || fread(name, 1, r16(h+26), f) != r16(h+26) ||
             strcmp(name, names[i]) || length != r32(h+22)) { ok = false; break; }
+        uint64_t offset = (uint64_t)at + sizeof(h) + r16(h+26);
         while (remaining && ok) {
-            size_t chunk = remaining < sizeof(buffer) ? remaining : sizeof(buffer);
+            size_t chunk = remaining < chunk_size ? remaining : chunk_size;
             if (fread(buffer, 1, chunk, f) != chunk) { ok = false; break; }
             crc = crc_next(crc, buffer, chunk); remaining -= chunk;
+            if (progress && !progress(offset+length-remaining, (uint64_t)size, names[i], context))
+                ok = false;
         }
         if ((crc ^ 0xffffffffu) != r32(h+14)) ok = false;
         items[i] = (Item){.crc = r32(h+14), .size = length, .at = (uint32_t)at,
@@ -129,6 +185,11 @@ bool zip_verify(const char *path, const char *const *names, size_t count) {
                      r16(e+10) == count && r32(e+16) == (uint32_t)central &&
                      r32(e+12) == (uint32_t)(ftell(f) - 22 - central);
     }
-    fclose(f);
+    if (fclose(f) != 0) ok = false;
+    free(large);
     return ok;
+}
+
+bool zip_verify(const char *path, const char *const *names, size_t count) {
+    return zip_verify_progress(path, names, count, NULL, NULL);
 }

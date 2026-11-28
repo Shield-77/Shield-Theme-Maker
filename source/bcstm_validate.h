@@ -4,6 +4,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define SHIELD_BCSTM_LIMIT 0x337000u
+
 typedef struct {
     uint32_t sample_rate, loop_start, loop_end, file_size;
     uint8_t encoding, channels, looping;

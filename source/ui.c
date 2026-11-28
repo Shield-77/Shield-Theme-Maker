@@ -68,14 +68,7 @@ static void top_box(uint8_t *top, int x, int y, int w, int h,
     }
 }
 
-void ui_top_status(const char *label, int percent, unsigned elapsed_s, unsigned tick) {
-    uint8_t *top = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
-    if (!top || !atlas) return;
-    top_box(top, 0, 203, 400, 37, 6, 11, 39);
-    const char *shown = tr(label);
-    char caption[48];
-    snprintf(caption, sizeof(caption), "%.29s  %us %c", shown,
-             elapsed_s, "|/-\\"[tick & 3]);
+static void top_caption(uint8_t *top, const char *caption) {
     for (int i = 0; caption[i] && i < 39; ++i) {
         unsigned char c = (unsigned char)caption[i];
         if (c < 32 || c > 126) c = '?';
@@ -91,6 +84,23 @@ void ui_top_status(const char *label, int percent, unsigned elapsed_s, unsigned 
             top[at+2] = (top[at+2]*(255-a) + 255*a)/255;
         }
     }
+}
+
+void ui_top_notice(const char *label) {
+    uint8_t *top = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+    if (!top || !atlas) return;
+    top_box(top, 0, 203, 400, 37, 6, 11, 39);
+    top_caption(top, tr(label));
+}
+
+void ui_top_status(const char *label, int percent, unsigned elapsed_s, unsigned tick) {
+    uint8_t *top = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+    if (!top || !atlas) return;
+    top_box(top, 0, 203, 400, 37, 6, 11, 39);
+    char caption[48];
+    snprintf(caption, sizeof(caption), "%.29s  %us %c", tr(label),
+             elapsed_s, "|/-\\"[tick & 3]);
+    top_caption(top, caption);
     top_box(top, 6, 229, 388, 7, 18, 57, 78);
     if (percent >= 0) {
         if (percent > 100) percent = 100;

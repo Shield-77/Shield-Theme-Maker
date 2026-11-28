@@ -301,7 +301,9 @@ La compilation peut être lancée avec :
 make
 ```
 
-Le code source public utilise la version CIA interne 1025.
+Les fichiers `source/` correspondent au projet local qui a produit le CIA v0.3.5 : l'artefact local archivé et le CIA de la release ont le même SHA-256 (`b71d866a0d439c71b347f02f7695bb00c17e9d07ea27db9ff9783b54ccf52d51`). La version CIA interne est **1031**. L'archive `Shield-Theme-Maker-v0.2.11-source.zip` reste disponible uniquement comme historique.
+
+Le Makefile construit le programme et le 3DSX ; le paquet CIA de la release a été créé séparément. Le [laboratoire Windows](tools/windows_lab/README.md) et les fichiers de test existants sont publiés avec ce source. Aucune nouvelle compilation ni modification du CIA n'a été faite pour cette synchronisation.
 
 ## Droits et crédits
 
@@ -353,6 +355,7 @@ Bibliothèque de décodage Ogg Vorbis en virgule fixe, utilisée pour traiter le
 - Projet : Xiph.Org Foundation et contributeurs.
 - Licence : licence de type BSD.
 - Source : https://gitlab.xiph.org/xiph/tremor
+- Texte de licence : [Tremor](licenses/Tremor.txt).
 
 Cette bibliothèque est utilisée comme dépendance externe via les portlibs 3DS.
 
@@ -363,6 +366,7 @@ Bibliothèque destinée à la gestion du format conteneur Ogg.
 - Projet : Xiph.Org Foundation et contributeurs.
 - Licence : licence de type BSD.
 - Source : https://gitlab.xiph.org/xiph/ogg
+- Texte de licence : [libogg](licenses/libogg.txt).
 
 Elle est utilisée avec les composants de décodage OGG.
 

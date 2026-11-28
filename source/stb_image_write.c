@@ -122,34 +122,39 @@ int stbi_write_tga(char const *filename, int x, int y, int comp, const void *dat
 #define stbi__sbn(a)   stbi__sbraw(a)[1]
 
 #define stbi__sbneedgrow(a,n)  ((a)==0 || stbi__sbn(a)+n >= stbi__sbm(a))
-#define stbi__sbmaybegrow(a,n) (stbi__sbneedgrow(a,(n)) ? stbi__sbgrow(a,n) : 0)
 #define stbi__sbgrow(a,n)  stbi__sbgrowf((void **) &(a), (n), sizeof(*(a)))
 
-#define stbi__sbpush(a, v)      (stbi__sbmaybegrow(a,1), (a)[stbi__sbn(a)++] = (v))
+#define stbi__sbpush(a, v)      ((!stbi__sbneedgrow(a,1) || stbi__sbgrow(a,1)) ? ((a)[stbi__sbn(a)++] = (v), 1) : 0)
 #define stbi__sbcount(a)        ((a) ? stbi__sbn(a) : 0)
 #define stbi__sbfree(a)         ((a) ? free(stbi__sbraw(a)),0 : 0)
 
-static void *stbi__sbgrowf(void **arr, int increment, int itemsize)
+#ifdef SHIELD_HOST_LAB
+int shield_lab_png_allocation_limit = -1;
+#endif
+
+static int stbi__sbgrowf(void **arr, int increment, int itemsize)
 {
+#ifdef SHIELD_HOST_LAB
+   if (shield_lab_png_allocation_limit == 0) return 0;
+   if (shield_lab_png_allocation_limit > 0) --shield_lab_png_allocation_limit;
+#endif
    int m = *arr ? 2*stbi__sbm(*arr)+increment : increment+1;
    void *p = realloc(*arr ? stbi__sbraw(*arr) : 0, itemsize * m + sizeof(int)*2);
-   assert(p);
-   if (p) {
-      if (!*arr) ((int *) p)[1] = 0;
-      *arr = (void *) ((int *) p + 2);
-      stbi__sbm(*arr) = m;
-   }
-   return *arr;
+   if (!p) return 0;
+   if (!*arr) ((int *) p)[1] = 0;
+   *arr = (void *) ((int *) p + 2);
+   stbi__sbm(*arr) = m;
+   return 1;
 }
 
-static unsigned char *stbi__zlib_flushf(unsigned char *data, unsigned int *bitbuffer, int *bitcount)
+static int stbi__zlib_flushf(unsigned char **data, unsigned int *bitbuffer, int *bitcount)
 {
    while (*bitcount >= 8) {
-      stbi__sbpush(data, (unsigned char) *bitbuffer);
+      if (!stbi__sbpush(*data, (unsigned char) *bitbuffer)) return 0;
       *bitbuffer >>= 8;
       *bitcount -= 8;
    }
-   return data;
+   return 1;
 }
 
 static int stbi__zlib_bitrev(int code, int codebits)
@@ -182,9 +187,8 @@ static unsigned int stbi__zhash(unsigned char *data)
    return hash;
 }
 
-#define stbi__zlib_flush() (out = stbi__zlib_flushf(out, &bitbuf, &bitcount))
 #define stbi__zlib_add(code,codebits) \
-      (bitbuf |= (code) << bitcount, bitcount += (codebits), stbi__zlib_flush())
+      (bitbuf |= (unsigned int)(code) << bitcount, bitcount += (codebits), stbi__zlib_flushf(&out, &bitbuf, &bitcount))
 #define stbi__zlib_huffa(b,c)  stbi__zlib_add(stbi__zlib_bitrev(b,c),c)
 // default huffman tables
 #define stbi__zlib_huff1(n)  stbi__zlib_huffa(0x30 + (n), 8)
@@ -209,13 +213,11 @@ unsigned char * stbi_zlib_compress(unsigned char *data, int data_len, int *out_l
    static unsigned char **hash_table[stbi__ZHASH];
    if (quality < 5) quality = 5;
 
-   stbi__sbpush(out, 0x78);   // DEFLATE 32K window
-   stbi__sbpush(out, 0x5e);   // FLEVEL = 1
-   stbi__zlib_add(1,1);  // BFINAL = 1
-   stbi__zlib_add(1,2);  // BTYPE = 1 -- fixed huffman
-
    for (i=0; i < stbi__ZHASH; ++i)
       hash_table[i] = NULL;
+   // DEFLATE 32K window, fixed Huffman coding.
+   if (!stbi__sbpush(out, 0x78) || !stbi__sbpush(out, 0x5e) ||
+       !stbi__zlib_add(1,1) || !stbi__zlib_add(1,2)) goto fail;
 
    i=0;
    while (i < data_len-3) {
@@ -235,7 +237,7 @@ unsigned char * stbi_zlib_compress(unsigned char *data, int data_len, int *out_l
          memcpy(hash_table[h], hash_table[h]+quality, sizeof(hash_table[h][0])*quality);
          stbi__sbn(hash_table[h]) = quality;
       }
-      stbi__sbpush(hash_table[h],data+i);
+      if (!stbi__sbpush(hash_table[h],data+i)) goto fail;
 
       if (bestloc) {
          // "lazy matching" - check match at *next* byte, and if it's better, do cur byte as literal
@@ -257,27 +259,24 @@ unsigned char * stbi_zlib_compress(unsigned char *data, int data_len, int *out_l
          int d = data+i - bestloc; // distance back
          assert(d <= 32767 && best <= 258);
          for (j=0; best > lengthc[j+1]-1; ++j);
-         stbi__zlib_huff(j+257);
-         if (lengtheb[j]) stbi__zlib_add(best - lengthc[j], lengtheb[j]);
+         if (!stbi__zlib_huff(j+257)) goto fail;
+         if (lengtheb[j] && !stbi__zlib_add(best - lengthc[j], lengtheb[j])) goto fail;
          for (j=0; d > distc[j+1]-1; ++j);
-         stbi__zlib_add(stbi__zlib_bitrev(j,5),5);
-         if (disteb[j]) stbi__zlib_add(d - distc[j], disteb[j]);
+         if (!stbi__zlib_add(stbi__zlib_bitrev(j,5),5)) goto fail;
+         if (disteb[j] && !stbi__zlib_add(d - distc[j], disteb[j])) goto fail;
          i += best;
       } else {
-         stbi__zlib_huffb(data[i]);
+         if (!stbi__zlib_huffb(data[i])) goto fail;
          ++i;
       }
    }
    // write out final bytes
    for (;i < data_len; ++i)
-      stbi__zlib_huffb(data[i]);
-   stbi__zlib_huff(256); // end of block
+      if (!stbi__zlib_huffb(data[i])) goto fail;
+   if (!stbi__zlib_huff(256)) goto fail;
    // pad with 0 bits to byte boundary
    while (bitcount)
-      stbi__zlib_add(0,1);
-
-   for (i=0; i < stbi__ZHASH; ++i)
-      (void) stbi__sbfree(hash_table[i]);
+      if (!stbi__zlib_add(0,1)) goto fail;
 
    {
       // compute adler32 on input
@@ -289,15 +288,20 @@ unsigned char * stbi_zlib_compress(unsigned char *data, int data_len, int *out_l
          j += blocklen;
          blocklen = 5552;
       }
-      stbi__sbpush(out, (unsigned char) (s2 >> 8));
-      stbi__sbpush(out, (unsigned char) s2);
-      stbi__sbpush(out, (unsigned char) (s1 >> 8));
-      stbi__sbpush(out, (unsigned char) s1);
+      if (!stbi__sbpush(out, (unsigned char) (s2 >> 8)) ||
+          !stbi__sbpush(out, (unsigned char) s2) ||
+          !stbi__sbpush(out, (unsigned char) (s1 >> 8)) ||
+          !stbi__sbpush(out, (unsigned char) s1)) goto fail;
    }
+   for (i=0; i < stbi__ZHASH; ++i) (void) stbi__sbfree(hash_table[i]);
    *out_len = stbi__sbn(out);
    // make returned pointer freeable
    memmove(stbi__sbraw(out), out, *out_len);
    return (unsigned char *) stbi__sbraw(out);
+fail:
+   for (i=0; i < stbi__ZHASH; ++i) (void) stbi__sbfree(hash_table[i]);
+   (void) stbi__sbfree(out);
+   return NULL;
 }
 
 unsigned int stbi__crc32(unsigned char *buffer, int len)
@@ -392,7 +396,7 @@ unsigned char *stbi_write_png_to_mem(unsigned char *pixels, int stride_bytes, in
 
    // each tag requires 12 bytes of overhead
    out = (unsigned char *) malloc(8 + 12+13 + 12+zlen + 12);
-   if (!out) return 0;
+   if (!out) { free(zlib); return 0; }
    *out_len = 8 + 12+13 + 12+zlen + 12;
 
    o=out;
@@ -430,10 +434,10 @@ int stbi_write_png(char const *filename, int x, int y, int comp, const void *dat
    if (!png) return 0;
    f = fopen(filename, "wb");
    if (!f) { free(png); return 0; }
-   fwrite(png, 1, len, f);
-   fclose(f);
+   int ok = fwrite(png, 1, len, f) == (size_t)len;
+   if (fclose(f) != 0) ok = 0;
    free(png);
-   return 1;
+   return ok;
 }
 #endif // STB_IMAGE_WRITE_IMPLEMENTATION
 
