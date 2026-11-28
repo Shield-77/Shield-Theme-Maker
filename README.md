@@ -328,7 +328,7 @@ Décodeur MP3 open source utilisé pour la lecture et le traitement des musiques
 
 - Projet : lieff/minimp3 et ses contributeurs.
 - Licence : CC0 1.0, domaine public.
-- Licence fournie : `LICENSE-minimp3.txt`.
+- Texte complet de la licence : `LICENSE-minimp3.txt`.
 - Source : https://github.com/lieff/minimp3
 
 Les fichiers `minimp3.h` et `minimp3_ex.h` sont présents dans le code source.
@@ -385,6 +385,8 @@ Kame Tools, développé par **beelzy**, a servi d'outil et de référence pour l
 - Projet : Kame Tools.
 - Développeur : beelzy.
 - Code source : https://gitlab.com/beelzy/kame-tools
+- Licence du projet de référence : MIT ([texte original](https://gitlab.com/beelzy/kame-tools/-/blob/master/LICENSE.txt)).
+- Mentions de copyright dans cette licence : Steveice10 (2015-2017) et beelzy (2019).
 
 Merci à beelzy et aux contributeurs pour leur travail open source.
 
